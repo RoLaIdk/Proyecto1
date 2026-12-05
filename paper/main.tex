@@ -1,0 +1,234 @@
+\documentclass[runningheads]{llncs}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish]{babel}
+\addto\captionsspanish{\renewcommand{\tablename}{Tabla}\renewcommand{\figurename}{Figura}}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{xcolor}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+% Texto en español para el entorno algorithmicx
+\floatname{algorithm}{Algoritmo}
+\algrenewcommand\algorithmicwhile{\textbf{mientras}}
+\algrenewcommand\algorithmicdo{\textbf{hacer}}
+\algrenewcommand\algorithmicif{\textbf{si}}
+\algrenewcommand\algorithmicthen{\textbf{entonces}}
+\algrenewcommand\algorithmicelse{\textbf{si no}}
+\algrenewcommand\algorithmicfor{\textbf{para}}
+\algrenewcommand\algorithmicreturn{\textbf{devolver}}
+\algrenewcommand\algorithmicrequire{\textbf{Entrada:}}
+\algrenewcommand\algorithmicensure{\textbf{Salida:}}
+\algrenewcommand\algorithmicend{\textbf{fin}}
+
+% Marcador de lo que el equipo debe completar
+\newcommand{\TODO}[1]{\textcolor{red}{\textbf{[#1]}}}
+
+\begin{document}
+
+\title{Colas de prioridad para el triage en urgencias: evaluación experimental de cuatro estructuras de datos en C}
+\titlerunning{Colas de prioridad para el triage en urgencias}
+
+\author{\TODO{Nombre Apellido}\inst{1} \and \TODO{Nombre Apellido}\inst{1} \and \TODO{Nombre Apellido}\inst{1}}
+\authorrunning{\TODO{Apellido} et al.}
+\institute{Instituto Politécnico Nacional, Ingeniería en Inteligencia Artificial, \TODO{plantel}, Ciudad de México, México\\
+\email{\TODO{correo1@alumno.ipn.mx}}}
+
+\maketitle
+
+\begin{abstract}
+Los servicios de urgencias atienden a los pacientes según su gravedad y no solo por orden de llegada; esa decisión se modela como una cola de prioridad. Este trabajo evalúa experimentalmente cuatro estructuras implementadas en C (montículo binario, arreglo no ordenado, lista enlazada ordenada y cola FIFO como línea base) dentro de un simulador de eventos con un médico, cinco niveles de triage, desempate por hora de llegada y una tabla hash id$\rightarrow$expediente. Se midieron tiempo, comparaciones y memoria con cinco tamaños ($10^3$ a $10^5$ eventos), cinco repeticiones y dos distribuciones de niveles, y se contrastaron con el análisis teórico. El montículo crece como $O(n\log n)$ y con $10^5$ eventos es unas 106 veces más rápido que el arreglo y 25 veces más que la lista ordenada; frente a la lista la diferencia aparece desde unos $10^4$ eventos y frente al arreglo desde $10^3$. Frente a FIFO, la prioridad reduce la espera media del nivel 1 de unos 10\,000 a unos 3 ticks, pero no reduce la espera media global: la traslada a los niveles menos graves, que bajo sobrecarga sufren inanición. Se concluye que el montículo es la opción adecuada y que un esquema de envejecimiento es el paso siguiente.
+\keywords{colas de prioridad \and montículo binario \and triage \and análisis de complejidad \and experimentación algorítmica}
+\end{abstract}
+
+\section{Introducción y planteamiento}
+En un servicio de urgencias la atención por orden de llegada retrasa a los pacientes graves. Los sistemas de triage asignan a cada paciente un nivel de urgencia, por ejemplo en cinco niveles \cite{esi}, y el siguiente paciente atendido debe ser el de mayor urgencia y, entre iguales, el que llegó primero. Computacionalmente, esto es una \emph{cola de prioridad} con dos operaciones dominantes: \texttt{insertar} cuando llega un paciente y \texttt{extraer} el siguiente a atender. El mismo patrón rige la planificación de procesos en un sistema operativo \cite{tanenbaum,silberschatz}.
+
+El usuario del sistema es el personal que decide quién sigue; los datos son eventos de llegada y atención con identificador, nivel (1 a 5) y hora; la operación dominante es extraer el siguiente paciente, y la escala estudiada va de $10^3$ a $10^5$ eventos. La pregunta de investigación es:
+\begin{quote}
+\emph{¿Qué estructura de datos minimiza el costo de decidir quién sigue en una cola de urgencias, y a partir de qué tamaño se nota la diferencia entre ellas?}
+\end{quote}
+La hipótesis es que el montículo binario, con costo $O(\log n)$ por operación, supera al arreglo no ordenado (extraer en $O(n)$) y a la lista ordenada (insertar en $O(n)$) cuando la cola crece. Se distinguen dos tipos de evidencia: el \emph{costo computacional} (tiempo, comparaciones, memoria) y el \emph{efecto sobre los pacientes simulados} (espera por nivel frente a FIFO).
+
+Las contribuciones son: una implementación propia en C de las cuatro estructuras y de una tabla hash; un diseño experimental reproducible; un análisis de complejidad contrastado numéricamente con las mediciones; y una discusión de la inanición de los niveles bajos.
+
+\section{Trabajos relacionados}
+La Tabla~\ref{tab:rel} compara los trabajos que sustentan el diseño. Williams introdujo el montículo binario como base del heapsort \cite{williams} y Floyd propuso construirlo en tiempo lineal \cite{floyd}. Los libros de texto lo presentan como la implementación estándar de la cola de prioridad: Cormen et al.\ con análisis de $O(\log n)$ \cite{cormen}, Weiss con código en C \cite{weiss} y Aho et al.\ mediante árboles parcialmente ordenados \cite{aho}. Sedgewick y Wayne contrastan además las implementaciones elementales (arreglo ordenado y no ordenado) con el montículo \cite{sedgewick}.
+
+En el dominio clínico, el Emergency Severity Index define cinco niveles de urgencia \cite{esi}; es el modelo de niveles que se adopta aquí, aunque ese manual describe la clasificación de pacientes y no la estructura de datos. En sistemas operativos, la planificación por prioridades presenta inanición de los procesos de baja prioridad, que se mitiga con envejecimiento \cite{tanenbaum,silberschatz}; este trabajo observa el mismo fenómeno en el triage simulado. A diferencia de los textos de estructuras de datos, aquí se mide empíricamente el cruce entre alternativas, y a diferencia de los trabajos clínicos y de planificación, se aísla el costo de la estructura.
+
+\begin{table}[t]
+\centering
+\caption{Comparación de los trabajos relacionados.}\label{tab:rel}
+\footnotesize
+\begin{tabular}{p{2.3cm}p{3.3cm}p{3.2cm}p{2.7cm}}
+\toprule
+Trabajo & Aporte & Limitación para este problema & Relación con este trabajo \\
+\midrule
+Williams \cite{williams}, Floyd \cite{floyd} & Montículo binario; construcción lineal & Orientado a ordenamiento & Base de la estructura principal \\
+Cormen et al.\ \cite{cormen}; Weiss \cite{weiss}; Aho et al.\ \cite{aho} & Cola de prioridad con $O(\log n)$ y análisis & Sin mediciones en tamaños concretos & Fuente de costos y de la implementación en C \\
+Sedgewick y Wayne \cite{sedgewick} & Compara arreglo ordenado, no ordenado y montículo & Sin desempate ni dominio clínico & Define las alternativas evaluadas \\
+Gilboy et al.\ \cite{esi} & Cinco niveles de urgencia (ESI) & No trata estructuras de datos & Origen de los niveles 1 a 5 \\
+Tanenbaum y Bos \cite{tanenbaum}; Silberschatz et al.\ \cite{silberschatz} & Planificación por prioridad, inanición y envejecimiento & Contexto de procesos, no de pacientes & Explica la inanición observada \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Diseño de la solución y metodología}
+\subsection{Modelo de simulación}
+Se simula un servicio con un médico y tiempo discreto: cada evento ocupa un \emph{tick}. Un evento es una llegada con probabilidad $0.55$ o un intento de atención con probabilidad $0.45$. Como la tasa de llegada supera a la de atención, la cola crece de forma sostenida (escenario de sobrecarga); su longitud esperada tras $i$ eventos es $L(i)\approx 0.1\,i$. Al terminar los $n$ eventos se atiende a los pacientes restantes (fase de vaciado). Cada llegada recibe un nivel $\ell\in\{1,\dots,5\}$ con dos distribuciones: \emph{uniforme} ($20\,\%$ por nivel) y \emph{sesgada} ($5, 10, 20, 30, 35\,\%$ para los niveles 1 a 5). El orden de atención es la clave $(\ell, \text{hora de llegada}, \text{id})$, que es un orden total estricto y garantiza un desempate estable.
+
+\subsection{Diseño experimental e instrumentación}
+Se usaron cinco tamaños, $n\in\{10^3, 3\cdot10^3, 10^4, 3\cdot10^4, 10^5\}$ (dos órdenes de magnitud), cinco repeticiones por tamaño con semillas distintas pero fijas, y los mismos eventos para las cuatro estructuras en cada repetición. Los eventos se generan antes de medir. Se registra: el tiempo con \texttt{clock()} (solo el procesamiento, sin E/S; para $n$ pequeños se repite la corrida interna y se promedia, porque la resolución de \texttt{clock()} es gruesa), el número de comparaciones de pacientes, la memoria estimada (número de nodos por \texttt{sizeof}, más la tabla hash) y la espera media y máxima por nivel. Se reportan media y desviación estándar sobre las cinco repeticiones.
+
+\subsection{Entorno}
+Equipo: \TODO{procesador, RAM}; sistema operativo: \TODO{p.\,ej. Ubuntu 22.04 / WSL2}; compilador: \TODO{versión de gcc} con \texttt{-std=c11 -Wall -Wextra -O2} \cite{kr}; semilla base 42. El código, los datos sintéticos y los scripts están en el repositorio \TODO{URL de GitHub}; el comando \texttt{make experiment} regenera los CSV, y \texttt{make test} ejecuta las pruebas con \texttt{assert}. El código compila sin advertencias y las pruebas pasan también con AddressSanitizer.
+
+\section{Algoritmos y estructuras de datos}
+Las cuatro estructuras comparten una interfaz (\texttt{push}, \texttt{pop}, \texttt{size}, \texttt{bytes}), de modo que el simulador es idéntico para todas. Se justifica cada decisión por las operaciones dominantes (insertar y extraer el mínimo):
+\begin{itemize}
+\item \textbf{Montículo binario} (arreglo dinámico): equilibra ambas operaciones en $O(\log n)$ \cite{cormen,weiss}. Es la estructura propuesta.
+\item \textbf{Arreglo no ordenado}: insertar en $O(1)$; extraer recorre todo el arreglo. Línea base simple.
+\item \textbf{Lista enlazada ordenada}: extraer en $O(1)$; insertar recorre la lista. Es la alternativa simétrica del arreglo.
+\item \textbf{Cola FIFO circular}: línea base que ignora la gravedad; permite medir el efecto de priorizar.
+\item \textbf{Tabla hash} id$\rightarrow$expediente con encadenamiento y $n+1$ cubetas \cite{cormen,rough}: permite actualizar la hora de atención de un paciente en $O(1)$ esperado sin recorrer la cola.
+\end{itemize}
+
+El Algoritmo~\ref{alg:heap} muestra las dos operaciones del montículo. La invariante es que cada nodo no es posterior a sus hijos según el orden $\prec$ de la clave; \texttt{insertar} la restablece flotando el elemento y \texttt{extraer} hundiendo el último.
+
+\begin{algorithm}[t]
+\caption{Operaciones del montículo binario con orden $\prec$ (clave $(\ell,\text{llegada},\text{id})$).}\label{alg:heap}
+\begin{algorithmic}[1]
+\Require Montículo $A[0..m-1]$
+\Procedure{Insertar}{$A, x$}
+  \State $i \gets m$; $m \gets m+1$
+  \While{$i>0$ \textbf{y} $x \prec A[\lfloor (i-1)/2\rfloor]$}
+    \State $A[i] \gets A[\lfloor (i-1)/2\rfloor]$; $i \gets \lfloor (i-1)/2\rfloor$
+  \EndWhile
+  \State $A[i] \gets x$
+\EndProcedure
+\Procedure{Extraer}{$A$}
+  \State $r \gets A[0]$; $m \gets m-1$; $u \gets A[m]$; $i \gets 0$
+  \While{$2i+1<m$}
+    \State $c \gets 2i+1$
+    \If{$c+1<m$ \textbf{y} $A[c+1]\prec A[c]$} $c \gets c+1$ \EndIf
+    \If{\textbf{no} $A[c]\prec u$} \textbf{salir} \EndIf
+    \State $A[i] \gets A[c]$; $i \gets c$
+  \EndWhile
+  \State $A[i] \gets u$; \Return $r$
+\EndProcedure
+\end{algorithmic}
+\end{algorithm}
+
+El Algoritmo~\ref{alg:sim} resume el simulador. Las pruebas verifican la propiedad de montículo tras cada operación y que las tres estructuras con prioridad coincidan con una ordenación de referencia.
+
+\begin{algorithm}[t]
+\caption{Simulador de atención.}\label{alg:sim}
+\begin{algorithmic}[1]
+\Require Eventos $e_1,\dots,e_n$; estructura $Q$; tabla hash $H$
+\For{$t \gets 1$ \textbf{hasta} $n$}
+  \If{$e_t$ es llegada} crear paciente $p$; $Q.\textsc{Insertar}(p)$; $H.\textsc{Poner}(p)$
+  \ElsIf{$Q$ no está vacía}
+    \State $p \gets Q.\textsc{Extraer}()$; $q \gets H.\textsc{Obtener}(p.\text{id})$
+    \State $q.\text{atención} \gets t$; acumular espera $t-q.\text{llegada}$ en el nivel $q.\ell$
+  \EndIf
+\EndFor
+\While{$Q$ no está vacía} atender y avanzar el tick \EndWhile
+\end{algorithmic}
+\end{algorithm}
+
+\section{Análisis de complejidad}
+Sea $L$ la longitud de la cola. La Tabla~\ref{tab:cx} resume los costos; se analiza cada fase por separado.
+
+\begin{table}[t]
+\centering
+\caption{Complejidad por operación (comparaciones de pacientes) y espacio.}\label{tab:cx}
+\begin{tabular}{lcccc}
+\toprule
+Estructura & Insertar & Extraer & Total en $n$ eventos & Espacio \\
+\midrule
+Montículo & $O(\log L)$ & $O(\log L)$ & $O(n\log n)$ & $\Theta(L)$ \\
+Arreglo no ord. & $O(1)$ & $\Theta(L)$ & $\Theta(n^2)$ & $\Theta(L)$ \\
+Lista ordenada & $O(L)$ & $O(1)$ & $O(n^2)$ & $\Theta(L)$ \\
+FIFO & $O(1)$ & $O(1)$ & $\Theta(n)$ & $\Theta(L)$ \\
+Tabla hash & $O(1)$ esp. & $O(1)$ esp. & $\Theta(n)$ esp. & $\Theta(n)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Montículo.} La altura es $\lfloor\log_2 L\rfloor$. \texttt{Insertar} hace como máximo una comparación por nivel, y \texttt{extraer} hasta dos por nivel (elegir el hijo menor y compararlo con el elemento a ubicar), de modo que el costo es $O(\log L)\subseteq O(\log n)$ en el peor caso. Con $\approx 0.55\,n$ extracciones (incluido el vaciado) y $L\approx 0.1\,n$, la cota es $\approx 1.1\,n\log_2(0.1\,n)\approx 1.46\times 10^6$ comparaciones para $n=10^5$; las inserciones agregan unas $10^5$. En la práctica \texttt{extraer} baja casi hasta las hojas, porque el último elemento del arreglo suele ser de baja prioridad, y la cota se alcanza casi siempre.
+
+\textbf{Arreglo no ordenado.} \texttt{Insertar} es $O(1)$ y \texttt{extraer} hace $L-1$ comparaciones. Con $L(i)\approx 0.1\,i$ y probabilidad $0.45$ de atender en cada evento, las extracciones durante la fase de eventos cuestan $\sum_i 0.45\cdot 0.1\,i\approx 0.0225\,n^2$, y el vaciado de $0.1\,n$ pacientes cuesta $\sum_{k=1}^{0.1n}k\approx 0.005\,n^2$. El total esperado es $\approx 0.0275\,n^2$, es decir $\Theta(n^2)$ bajo este modelo de carga.
+
+\textbf{Lista ordenada.} \texttt{Extraer} es $O(1)$; \texttt{insertar} recorre los nodos cuya clave no es posterior a la nueva, hasta $L$ en el peor caso. Como las extracciones favorecen los niveles altos, la cola bajo sobrecarga se compone casi solo de pacientes de nivel 5; una llegada de nivel 5 (probabilidad $q_5$) recorre toda la cola y las de otros niveles recorren muy pocos nodos. El costo esperado es entonces $\approx 0.55\,q_5\cdot 0.1\,n^2/2$, es decir $\approx 0.0055\,n^2$ con distribución uniforme ($q_5=0.20$) y $\approx 0.0096\,n^2$ con la sesgada ($q_5=0.35$).
+
+\textbf{FIFO y tabla hash.} FIFO no compara pacientes. La tabla hash tiene factor de carga $\approx 0.55$ (llegadas entre $n+1$ cubetas), por lo que las operaciones son $O(1)$ esperado; su espacio $\Theta(n)$ domina la memoria total, porque conserva el expediente de todos los pacientes.
+
+\textbf{Espacio.} Cada paciente ocupa 24 bytes. Con $n=10^5$ la memoria medida fue $\approx 2.96$ MB, consistente con $100\,001\cdot 8 + 55\,000\cdot 32 + 16\,384\cdot 24\approx 2.95$ MB (cubetas, nodos de la tabla y arreglo del montículo).
+
+\section{Experimentación y resultados}
+La Tabla~\ref{tab:t} y la Figura~\ref{fig:t} muestran el tiempo con distribución uniforme. FIFO es la más rápida porque no compara, pero ignora la gravedad. Con $n=10^3$ el montículo y la lista tardan lo mismo (0.05 ms) y el arreglo es unas cuatro veces más lento; con $n=10^5$ el montículo tarda $13.2$ ms frente a $1\,406$ ms del arreglo ($\approx 106\times$) y $328$ ms de la lista ($\approx 25\times$). La diferencia con la lista se hace clara desde $n=10^4$ (cociente $\approx 3.4$) y la del arreglo desde $n=10^3$.
+
+\begin{table}[t]
+\centering
+\caption{Tiempo en ms (media$\pm$desviación estándar, 5 repeticiones), distribución uniforme.}\label{tab:t}
+\small
+\input{tabla_tiempos.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.58\textwidth]{fig_tiempo.pdf}
+\caption{Tiempo frente a $n$ (escala log-log, barras = desviación estándar).}\label{fig:t}
+\end{figure}
+
+\textbf{Contraste con la teoría.} Las comparaciones medidas (\texttt{results/summary.csv}) confirman las predicciones. Para el arreglo, las comparaciones divididas entre $n^2$ se estabilizan en $0.0276$ para $n\ge 3\cdot10^4$, que coincide con el $0.0275$ calculado. Para la lista valen $0.0056$ (uniforme) frente a $0.0055$ previsto, y $0.0096$ (sesgada) frente a $0.0096$ previsto. Para el montículo, con $n=10^5$ se midieron $1.59\times10^6$ comparaciones, cercanas a $1.46\times10^6+10^5$ de la cota. La Figura~\ref{fig:q} muestra el cociente $t(n)/f(n)$: es aproximadamente constante para el arreglo ($\approx 0.14\,\mu$s) y la lista ($\approx 0.03\,\mu$s) con $f(n)=n^2$, y casi constante para el montículo con $f(n)=n\log_2 n$ ($5.3$ a $6.1\,\mu$s).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{fig_cociente.pdf}
+\caption{Cociente $t(n)/f(n)$ para verificar el orden de crecimiento.}\label{fig:q}
+\end{figure}
+
+\textbf{Anomalías.} (i) Con $n=10^5$ el cociente del montículo sube a $8.0\,\mu$s; una hipótesis, que no se verificó, es el efecto de la caché al crecer el conjunto de trabajo (la tabla hash ocupa unos 2.6 MB). (ii) La desviación estándar del montículo con $n=3\cdot10^4$ ($0.66$ ms, $24\,\%$) es alta para una media de $2.7$ ms y se atribuye a la resolución de \texttt{clock()} y a la carga del sistema. (iii) Con distribución sesgada la lista es más lenta ($541$ frente a $328$ ms con $n=10^5$), como predice el mayor $q_5$; el montículo y el arreglo no cambian.
+
+\textbf{Efecto sobre los pacientes.} Las tres estructuras con prioridad producen exactamente las mismas esperas, lo que sirve de validación cruzada. La Tabla~\ref{tab:w} y la Figura~\ref{fig:w} comparan con FIFO para $n=10^5$.
+
+\begin{table}[t]
+\centering
+\caption{Espera en ticks por nivel con $n=10^5$ (uniforme): prioridad frente a FIFO.}\label{tab:w}
+\small
+\input{tabla_espera.tex}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.55\textwidth]{fig_espera.pdf}
+\caption{Espera media por nivel con $n=10^5$ (escala logarítmica).}\label{fig:w}
+\end{figure}
+
+\section{Discusión y limitaciones}
+\textbf{Interpretación.} El montículo supera a las alternativas con prioridad cuando la cola es larga, y el punto de cruce depende de la longitud $L$ de la cola, no de $n$ por sí mismo: bajo este modelo $L\approx 0.1\,n$, de modo que la lista deja de ser competitiva alrededor de $10^4$ eventos (colas de unos $10^3$ pacientes). La prioridad reduce la espera media del nivel 1 de unos $10^4$ ticks (FIFO) a unos 3, pero no reduce la espera media global: como el médico atiende a un ritmo fijo, la suma de las esperas es la misma para cualquier disciplina y solo se reparte distinto (las medias por nivel promedian $\approx 10\,034$ con montículo y $\approx 10\,012$ con FIFO; la pequeña diferencia se debe a que los niveles no tienen exactamente el mismo número de pacientes). El costo lo pagan los niveles 4 y 5: bajo sobrecarga el nivel 5 espera en promedio unos $49\,651$ ticks y hasta $91\,414$, más del doble que con FIFO. Es la inanición descrita para la planificación por prioridades \cite{tanenbaum,silberschatz}.
+
+\textbf{Limitaciones y amenazas a la validez.} (1) \emph{Interna}: \texttt{clock()} mide tiempo de CPU con resolución gruesa y se midió en una sola máquina con cinco repeticiones; la tabla hash entra en el tiempo medido, igual para todas las estructuras. (2) \emph{De constructo}: el tiempo se mide en ticks, no en minutos, y hay un solo médico sin tiempos de servicio variables. (3) \emph{Externa}: los datos son sintéticos y el escenario es de sobrecarga sostenida; en un servicio estable con colas de decenas de pacientes las cuatro estructuras tendrían costos prácticamente iguales, de modo que el resultado es relevante para simuladores, planificadores y sistemas de gran escala más que para una sala de espera real.
+
+\section{Conclusiones y trabajo futuro}
+Con colas largas, el montículo binario es la estructura adecuada para el triage: su costo crece como $O(n\log n)$, unas 106 y 25 veces menos tiempo que el arreglo y la lista con $10^5$ eventos, y el análisis teórico predice las comparaciones medidas con diferencias de pocos por ciento. Priorizar acelera la atención de los casos graves, pero concentra la espera en los menos graves. Como trabajo futuro: (i) incorporar envejecimiento para evitar la inanición; (ii) simular varios médicos y tiempos de servicio variables; (iii) probar montículos $d$-arios y analizar el efecto de la caché; y (iv) validar con registros reales anonimizados.
+
+\begin{thebibliography}{8}
+\bibitem{aho} Aho, A.V., Hopcroft, J.E., Ullman, J.D.: Estructuras de datos y algoritmos. Pearson (1999)
+\bibitem{cormen} Cormen, T.H., Leiserson, C.E., Rivest, R.L., Stein, C.: Introduction to Algorithms, 3rd edn. MIT Press (2009)
+\bibitem{floyd} Floyd, R.W.: Algorithm 245: Treesort 3. Commun. ACM 7(12), 701 (1964)
+\bibitem{esi} Gilboy, N., Tanabe, P., Travers, D., Rosenau, A.M.: Emergency Severity Index (ESI): A Triage Tool for Emergency Department Care, Version 4. Implementation Handbook, 2012 edn. AHRQ Publication No. 12-0014. Agency for Healthcare Research and Quality, Rockville (2011)
+\bibitem{kr} Kernighan, B.W., Ritchie, D.M.: The C Programming Language, 2nd edn. Prentice Hall (1988)
+\bibitem{rough} Roughgarden, T.: Algorithms Illuminated, Part 2: Graph Algorithms and Data Structures. Soundlikeyourself Publishing (2018)
+\bibitem{sedgewick} Sedgewick, R., Wayne, K.: Algorithms, 4th edn. Addison-Wesley (2011)
+\bibitem{silberschatz} Silberschatz, A., Galvin, P.B., Gagne, G.: Operating System Concepts, 10th edn. Wiley (2018)
+\bibitem{tanenbaum} Tanenbaum, A.S., Bos, H.: Modern Operating Systems, 4th edn. Pearson (2015)
+\bibitem{weiss} Weiss, M.A.: Data Structures and Algorithm Analysis in C, 2nd edn. Addison-Wesley (1997)
+\bibitem{williams} Williams, J.W.J.: Algorithm 232: Heapsort. Commun. ACM 7(6), 347--348 (1964)
+\end{thebibliography}
+
+\end{document}
