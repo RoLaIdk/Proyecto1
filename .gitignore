@@ -1,2 +1,5 @@
 /triage
 /test_all
+t_asan
+t_asan.dSYM/
+.DS_Store
